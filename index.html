@@ -77,6 +77,8 @@
   #lyrics{min-height:150px}
   #description{min-height:120px}
   .hint{font-size:11px;color:var(--faint);margin-top:5px}
+  .hint.warn{color:#fbbf24}
+  .hint.danger{color:var(--err)}
 
   .chips{display:flex;flex-wrap:wrap;gap:7px}
   .chip{padding:6px 11px;border-radius:16px;border:1px solid var(--line);background:var(--bg);
@@ -194,7 +196,7 @@
 
         <div class="sec-title">歌词（Lyrics）</div>
         <textarea class="txt" id="lyrics" placeholder="[Verse 1]&#10;写你的歌词…&#10;&#10;[Chorus]&#10;副歌…"></textarea>
-        <div class="hint">支持 [Verse] [Chorus] [Bridge] [Outro] 等段落标记；Outro 不写唱词可让结尾自然收束</div>
+        <div class="hint" id="lyricsHint">支持 [Verse] [Chorus] [Bridge] [Outro] 等段落标记；Outro 不写唱词可让结尾自然收束</div>
       </div>
 
       <div id="simplePane" style="display:none">
@@ -297,9 +299,11 @@ document.querySelectorAll(".tab").forEach(tab=>{
 });
 
 // 引擎状态
+let engineOnline=false;
 async function checkEngine(){
   try{
     const r=await fetch("/api/engine"); const d=await r.json();
+    engineOnline=!!d.ready;
     if(d.ready){
       $("#dot").className="dot on"; $("#engineText").textContent="引擎就绪";
       $("#btnStart").style.display="none";
@@ -307,7 +311,8 @@ async function checkEngine(){
       $("#dot").className="dot off"; $("#engineText").textContent="引擎未启动";
       $("#btnStart").style.display="inline-block";
     }
-  }catch(e){ $("#dot").className="dot off"; $("#engineText").textContent="服务异常"; }
+  }catch(e){ engineOnline=false; $("#dot").className="dot off"; $("#engineText").textContent="服务异常"; }
+  $("#btnGen").style.opacity=engineOnline?"":"0.55";
 }
 $("#btnStart").onclick=async()=>{
   toast("正在启动 ComfyUI 引擎，约需 30-60 秒…");
@@ -319,6 +324,27 @@ $("#btnStart").onclick=async()=>{
   $("#btnStart").disabled=false;
 };
 checkEngine(); setInterval(checkEngine,15000);
+
+// 歌词容量实时提示
+function capacityCheck(){
+  const txt=$("#lyrics").value;
+  const dur=parseFloat($("#duration").value)||180;
+  const lines=txt.split("\n").map(s=>s.trim()).filter(s=>s && !s.startsWith("[") && !(s.startsWith("(")&&s.endsWith(")")));
+  const n=lines.length, cap=dur/60*10, hint=$("#lyricsHint");
+  hint.className="hint";
+  if(n>cap*1.35){
+    hint.className="hint danger";
+    hint.textContent=`⚠ 歌词约 ${n} 行，${dur}秒约能唱 ${int(cap)} 行，结尾可能唱不完。建议精简或加长时长。`;
+  }else if(n>cap*1.05){
+    hint.className="hint warn";
+    hint.textContent=`歌词 ${n} 行，接近 ${dur} 秒容量上限（约 ${int(cap)} 行），结尾可能偏紧。`;
+  }else{
+    hint.textContent="支持 [Verse] [Chorus] [Bridge] [Outro] 等段落标记；Outro 不写唱词可让结尾自然收束";
+  }
+}
+function int(x){return Math.floor(x);}
+$("#lyrics").addEventListener("input",capacityCheck);
+$("#duration").addEventListener("change",capacityCheck);
 
 // 生成
 $("#btnGen").onclick=async()=>{
@@ -335,6 +361,7 @@ $("#btnGen").onclick=async()=>{
   };
   if(mode==="custom" && !payload.lyrics){ toast("请填写歌词"); return; }
   if(mode==="simple" && !payload.description){ toast("请填写歌曲描述"); return; }
+  if(!engineOnline){ toast("引擎未就绪，请先点右上角『启动引擎』"); checkEngine(); return; }
   $("#btnGen").disabled=true; $("#btnGen").textContent="提交中…";
   try{
     const r=await fetch("/api/generate",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
@@ -360,6 +387,8 @@ function songCard(s, job){
   const initial=(s.title||"♪").slice(0,1);
   const dlFlac="/audio/"+encodeURIComponent(s.flac);
   const dlMp3=s.mp3?"/audio/"+encodeURIComponent(s.mp3):null;
+  const capTag=(job.cap_level==="high")?`<span class="tag" style="color:#fbbf24" title="${esc(job.cap_msg||"")}">⚠词长</span>`:"";
+  const fadeTag=s.faded?`<span class="tag" style="color:var(--ok)" title="结尾已自动淡出">结尾优化</span>`:"";
   const el=document.createElement("div");
   el.className="song";
   el.innerHTML=`
@@ -374,6 +403,7 @@ function songCard(s, job){
         <span class="tag">${s.duration?s.duration+"s":"—"}</span>
         <span>seed ${s.seed||"—"}</span>
         <span>${(s.size/1024/1024||0).toFixed(1)}MB</span>
+        ${capTag}${fadeTag}
       </div>
       <audio preload="none" src="${audioSrc}"></audio>
       <div class="song-acts">

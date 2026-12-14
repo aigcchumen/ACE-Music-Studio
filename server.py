@@ -13,8 +13,10 @@
 import os
 import re
 import json
+import math
 import time
 import uuid
+import array
 import threading
 import subprocess
 import urllib.request
@@ -106,6 +108,30 @@ def start_engine():
 
 
 # ---------------------------------------------------------------- 歌词辅助
+def check_lyrics_capacity(lyrics, duration):
+    """估算歌词是否超出时长容量，返回 (等级, 提示)。
+
+    ACE Music Flash 按约 25 帧/秒铺排歌词，实测 3 分钟约容纳 28~34 行唱词，
+    90 秒约 12~16 行。超出时模型会在唱到一半时撞上时长上限被硬截断。
+    只统计有效唱词行（排除段落标记、空行、括号器乐提示）。
+    """
+    lines = []
+    for ln in lyrics.split("\n"):
+        s = ln.strip()
+        if not s or s.startswith("[") or (s.startswith("(") and s.endswith(")")):
+            continue
+        lines.append(s)
+    n = len(lines)
+    # 每分钟约 10 行唱词的经验容量
+    capacity = duration / 60.0 * 10
+    if n > capacity * 1.35:
+        est = int(capacity)
+        return "high", "歌词约 %d 行，%d 秒约能唱 %d 行，结尾可能唱不完。建议精简歌词或选更长的时长。" % (n, int(duration), est)
+    if n > capacity * 1.05:
+        return "mid", "歌词 %d 行，接近 %d 秒容量上限，结尾可能偏紧。" % (n, int(duration))
+    return "ok", ""
+
+
 def describe_to_lyrics(desc):
     """把一句话描述扩写成一个可用的 ACE 歌词骨架。"""
     parts = [p.strip() for p in re.split(r"[，。！？、,.\!?;；\n]+", desc) if p.strip()]
@@ -169,23 +195,36 @@ def build_prompt(caption, lyrics, duration, steps, seed):
     }
 
 
-def submit_and_wait(prompt, job, idx, total):
+def submit_and_wait(prompt, job, idx, total, duration=180):
+    # 提交前确认引擎在线，避免把任务丢给已经崩掉的 ComfyUI
+    if not engine_ready():
+        raise RuntimeError("ComfyUI 引擎离线，请在页面点『启动引擎』后重试")
+
     req = urllib.request.Request(
         HOST_COMFY + "/prompt",
         data=json.dumps({"prompt": prompt, "client_id": str(uuid.uuid4())}).encode("utf-8"),
         headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        resp = json.load(r)
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            resp = json.load(r)
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", "replace")[:400]
+        raise RuntimeError("提交被拒绝: %s" % detail)
     pid = resp.get("prompt_id")
     if not pid:
         raise RuntimeError("提交失败: %s" % resp.get("node_errors", {}))
     job["progress"] = "第 %d/%d 首 · 生成中…" % (idx + 1, total)
     save_jobs()
 
-    for i in range(1200):
+    # 超时按时长与步数动态估算：约 (时长秒 × 1.5 + 120) 秒上限，最少 8 分钟
+    max_wait = max(480, int(duration * 1.5) + 120)
+    offline_streak = 0
+    waited = 0
+    while waited < max_wait:
         try:
             with urllib.request.urlopen(HOST_COMFY + "/history/" + pid, timeout=10) as r:
                 h = json.load(r)
+            offline_streak = 0  # 引擎有响应
             if pid in h:
                 st = h[pid].get("status", {})
                 if st.get("status_str") == "error":
@@ -196,16 +235,71 @@ def submit_and_wait(prompt, job, idx, total):
                 if st.get("status_str") == "success":
                     return h[pid].get("outputs", {})
         except urllib.error.HTTPError:
-            pass
+            offline_streak = 0
         except RuntimeError:
             raise
         except Exception:
-            pass
-        if i % 30 == 0:
-            job["progress"] = "第 %d/%d 首 · 已等待 %ds" % (idx + 1, total, i * 2)
+            offline_streak += 1
+            # 连续 6 次（约 12 秒）无法连接，判定引擎已崩溃，立即失败
+            if offline_streak >= 6:
+                raise RuntimeError("生成中引擎意外离线，请在页面点『启动引擎』后重试")
+        if waited % 20 == 0:
+            job["progress"] = "第 %d/%d 首 · 已等待 %ds" % (idx + 1, total, waited)
             save_jobs()
         time.sleep(2)
-    raise RuntimeError("生成超时")
+        waited += 2
+    raise RuntimeError("生成超时（超过 %d 秒）" % max_wait)
+
+
+def adaptive_fade(path, sr=48000, ch=2, tail=3.0, threshold=0.035):
+    """自适应尾部淡出。
+
+    解码 FLAC 为 f32le，检测最后 0.3 秒 RMS：若仍高于阈值（说明撞上时长
+    上限被硬截断），对最后 `tail` 秒施加余弦平方淡出，让结尾自然收束。
+    自然收尾（末尾已静音）的歌原样返回。返回是否做了淡出。
+    """
+    mono_raw = path + ".fade_in.f32"
+    out_raw = path + ".fade_out.f32"
+    try:
+        subprocess.run([FFMPEG, "-y", "-loglevel", "error", "-i", path,
+                        "-f", "f32le", "-ac", str(ch), "-ar", str(sr), mono_raw],
+                       check=True, timeout=180,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        y = array.array("f")
+        with open(mono_raw, "rb") as f:
+            y.fromfile(f, os.path.getsize(mono_raw) // 4)
+        if len(y) < sr * ch:
+            return False
+
+        # 末尾 0.3 秒 RMS
+        tail_n = int(0.3 * sr) * ch
+        seg = y[-tail_n:]
+        rms = math.sqrt(sum(v * v for v in seg) / len(seg))
+        if rms < threshold:
+            return False  # 已自然收尾
+
+        # 余弦平方淡出，首尾斜率为 0，最平滑
+        fade_n = min(int(tail * sr) * ch, len(y))
+        start = len(y) - fade_n
+        for i in range(fade_n):
+            g = math.cos((math.pi / 2) * i / fade_n) ** 2
+            y[start + i] *= g
+
+        with open(out_raw, "wb") as f:
+            y.tofile(f)
+        subprocess.run([FFMPEG, "-y", "-loglevel", "error", "-f", "f32le",
+                        "-ac", str(ch), "-ar", str(sr), "-i", out_raw,
+                        "-c:a", "flac", "-sample_fmt", "s16", path],
+                       check=True, timeout=180,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True
+    finally:
+        for p in (mono_raw, out_raw):
+            if os.path.exists(p):
+                try:
+                    os.remove(p)
+                except Exception:
+                    pass
 
 
 def copy_and_transcode(outputs, job, idx, seed):
@@ -230,6 +324,15 @@ def copy_and_transcode(outputs, job, idx, seed):
     mp3_path = os.path.join(SONGS_DIR, mp3_name)
     import shutil
     shutil.copy2(src, flac_path)
+
+    # 自适应尾部淡出：仅当结尾仍是高能量（撞时长上限被硬截断）时才淡出，
+    # 自然收尾（末尾已接近静音）的歌保持原样，不做多余处理。
+    faded = False
+    if os.path.exists(FFMPEG):
+        try:
+            faded = adaptive_fade(flac_path)
+        except Exception:
+            pass  # 淡出失败不影响主流程，保留原始音频
 
     if os.path.exists(FFMPEG):
         try:
@@ -259,6 +362,7 @@ def copy_and_transcode(outputs, job, idx, seed):
         "duration": duration_s,
         "seed": seed,
         "size": os.path.getsize(flac_path),
+        "faded": faded,
     }
 
 
@@ -276,7 +380,7 @@ def process_job(job):
     for i in range(count):
         seed = base_seed + i
         prompt = build_prompt(caption, lyrics, duration, steps, seed)
-        outputs = submit_and_wait(prompt, job, i, count)
+        outputs = submit_and_wait(prompt, job, i, count, duration)
         song = copy_and_transcode(outputs, job, i, seed)
         job["songs"].append(song)
         save_jobs()
@@ -390,6 +494,7 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 self._send(400, {"error": "参数格式错误"})
                 return
+            cap_level, cap_msg = check_lyrics_capacity(lyrics, duration)
             job = {
                 "id": uuid.uuid4().hex,
                 "created": time.time(),
@@ -403,6 +508,8 @@ class Handler(BaseHTTPRequestHandler):
                 "steps": steps,
                 "count": count,
                 "seed": int(data.get("seed", 0) or 0),
+                "cap_level": cap_level,
+                "cap_msg": cap_msg,
                 "songs": [],
             }
             with _jobs_lock:
