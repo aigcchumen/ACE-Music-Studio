@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ACE Music Studio · AI 音乐创作</title>
+<style>
+  :root{
+    --bg:#0d0d12; --panel:#16161f; --panel2:#1d1d28; --line:#2a2a38;
+    --txt:#eaeaf2; --muted:#9a9aae; --faint:#6a6a80;
+    --accent:#8b5cf6; --accent2:#ec4899; --ok:#34d399; --err:#f87171;
+    --radius:16px;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    background:var(--bg); color:var(--txt); min-height:100vh;
+    font-family:"Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+    font-size:14px; line-height:1.5;
+    background-image:radial-gradient(900px 500px at 12% -5%,rgba(139,92,246,.13),transparent 60%),
+                     radial-gradient(700px 400px at 100% 0%,rgba(236,72,153,.10),transparent 55%);
+    background-attachment:fixed;
+  }
+  a{color:inherit}
+  button,input,textarea,select{font-family:inherit}
+
+  /* ---------- 顶栏 ---------- */
+  header{
+    position:sticky;top:0;z-index:20;
+    display:flex;align-items:center;gap:14px;
+    padding:14px 28px;background:rgba(13,13,18,.82);
+    backdrop-filter:blur(14px);border-bottom:1px solid var(--line);
+  }
+  .logo{display:flex;align-items:center;gap:11px;font-size:17px;font-weight:700;letter-spacing:.3px}
+  .logo .mark{
+    width:34px;height:34px;border-radius:10px;display:grid;place-items:center;
+    background:linear-gradient(135deg,var(--accent),var(--accent2));
+    box-shadow:0 6px 18px rgba(139,92,246,.35);font-size:18px;
+  }
+  .logo small{display:block;font-size:10px;color:var(--muted);font-weight:500;letter-spacing:1px}
+  .spacer{flex:1}
+  .engine{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted);
+    padding:7px 12px;background:var(--panel);border:1px solid var(--line);border-radius:20px}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--faint)}
+  .dot.on{background:var(--ok);box-shadow:0 0 10px var(--ok)}
+  .dot.off{background:var(--err)}
+  .btn-start{padding:7px 14px;border-radius:9px;cursor:pointer;font-size:12px;font-weight:600;
+    background:var(--panel2);color:var(--txt);border:1px solid var(--line);transition:.2s}
+  .btn-start:hover{border-color:var(--accent);background:#252533}
+
+  .wrap{max-width:1240px;margin:0 auto;padding:28px 24px 120px}
+
+  /* ---------- 布局 ---------- */
+  .grid{display:grid;grid-template-columns:390px 1fr;gap:24px;align-items:start}
+  @media(max-width:900px){.grid{grid-template-columns:1fr}}
+
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);
+    padding:20px;box-shadow:0 10px 30px rgba(0,0,0,.25)}
+  .card h2{font-size:15px;font-weight:700;margin-bottom:4px;display:flex;align-items:center;gap:8px}
+  .card h2 .sub{font-size:11px;color:var(--faint);font-weight:400}
+  .sec-title{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:1.2px;
+    margin:18px 0 8px;font-weight:600}
+
+  /* ---------- 创作面板 ---------- */
+  .tabs{display:flex;gap:6px;background:var(--bg);padding:4px;border-radius:11px;margin-bottom:16px}
+  .tab{flex:1;padding:9px;border:0;border-radius:8px;background:transparent;color:var(--muted);
+    cursor:pointer;font-size:13px;font-weight:600;transition:.2s}
+  .tab.active{background:linear-gradient(135deg,var(--accent),var(--accent2));color:#fff;
+    box-shadow:0 4px 14px rgba(139,92,246,.35)}
+
+  label.field{display:block;font-size:12px;color:var(--muted);margin-bottom:6px;font-weight:600}
+  input.txt,textarea.txt,select.txt{
+    width:100%;background:var(--bg);border:1px solid var(--line);border-radius:10px;
+    color:var(--txt);padding:11px 13px;font-size:13px;outline:none;transition:.2s;resize:vertical}
+  input.txt:focus,textarea.txt:focus,select.txt:focus{border-color:var(--accent);
+    box-shadow:0 0 0 3px rgba(139,92,246,.12)}
+  textarea.txt{line-height:1.6}
+  #lyrics{min-height:150px}
+  #description{min-height:120px}
+  .hint{font-size:11px;color:var(--faint);margin-top:5px}
+
+  .chips{display:flex;flex-wrap:wrap;gap:7px}
+  .chip{padding:6px 11px;border-radius:16px;border:1px solid var(--line);background:var(--bg);
+    color:var(--muted);font-size:11px;cursor:pointer;transition:.15s}
+  .chip:hover{border-color:var(--accent);color:var(--txt);background:#20202c}
+  .chip.on{border-color:var(--accent);color:#fff;background:rgba(139,92,246,.2)}
+
+  .opts{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .opt label{display:block;font-size:11px;color:var(--muted);margin-bottom:5px;font-weight:600}
+  select.txt{padding:9px 11px}
+
+  .gen{width:100%;margin-top:18px;padding:14px;border:0;border-radius:11px;cursor:pointer;
+    font-size:14px;font-weight:700;color:#fff;
+    background:linear-gradient(135deg,var(--accent),var(--accent2));
+    box-shadow:0 8px 22px rgba(139,92,246,.35);transition:.2s}
+  .gen:hover{filter:brightness(1.1);transform:translateY(-1px)}
+  .gen:disabled{opacity:.5;cursor:not-allowed;transform:none}
+
+  /* ---------- 队列状态 ---------- */
+  .queue{margin-top:16px;padding:12px 14px;border-radius:11px;background:var(--bg);
+    border:1px solid var(--line);font-size:12px;display:none}
+  .queue.show{display:block}
+  .qrow{display:flex;align-items:center;gap:9px;margin:5px 0}
+  .qspin{width:13px;height:13px;border:2px solid var(--line);border-top-color:var(--accent);
+    border-radius:50%;animation:spin .8s linear infinite;flex:none}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .bar{height:4px;background:var(--line);border-radius:4px;overflow:hidden;margin-top:6px}
+  .bar>i{display:block;height:100%;background:linear-gradient(90deg,var(--accent),var(--accent2));
+    width:30%;animation:flow 1.6s ease-in-out infinite}
+  @keyframes flow{0%{width:20%}50%{width:70%}100%{width:20%}}
+
+  /* ---------- 作品库 ---------- */
+  .lib-head{display:flex;align-items:center;gap:10px;margin-bottom:16px}
+  .lib-head h2{font-size:18px;font-weight:700}
+  .count-badge{font-size:11px;color:var(--muted);background:var(--panel);border:1px solid var(--line);
+    padding:3px 9px;border-radius:12px}
+  .songs{display:grid;grid-template-columns:repeat(auto-fill,minmax(255px,1fr));gap:16px}
+  .song{background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden;
+    transition:.2s;position:relative}
+  .song:hover{border-color:#3a3a4d;transform:translateY(-2px);box-shadow:0 12px 28px rgba(0,0,0,.35)}
+  .cover{height:120px;position:relative;display:grid;place-items:center;overflow:hidden}
+  .cover .wave{position:absolute;inset:0;opacity:.35}
+  .cover .initial{font-size:38px;font-weight:800;color:rgba(255,255,255,.92);
+    text-shadow:0 4px 16px rgba(0,0,0,.3);z-index:1}
+  .cover .play{
+    position:absolute;right:12px;bottom:12px;z-index:2;width:38px;height:38px;border-radius:50%;
+    background:rgba(255,255,255,.92);color:#111;border:0;cursor:pointer;display:grid;place-items:center;
+    font-size:15px;box-shadow:0 4px 12px rgba(0,0,0,.3);transition:.2s}
+  .cover .play:hover{transform:scale(1.08)}
+  .song-body{padding:13px 14px 14px}
+  .song-title{font-size:14px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .song-meta{font-size:11px;color:var(--faint);margin:3px 0 11px;display:flex;gap:8px;align-items:center}
+  .song-meta .tag{padding:2px 7px;border-radius:6px;background:var(--panel2);color:var(--muted)}
+  audio{width:100%;height:34px}
+  .song-acts{display:flex;gap:7px;margin-top:9px}
+  .mini{flex:1;padding:7px 6px;border-radius:8px;border:1px solid var(--line);background:var(--bg);
+    color:var(--muted);font-size:11px;cursor:pointer;transition:.15s;text-align:center;text-decoration:none}
+  .mini:hover{border-color:var(--accent);color:var(--txt);background:#20202c}
+  .mini.del:hover{border-color:var(--err);color:var(--err)}
+
+  .empty{text-align:center;padding:60px 20px;color:var(--faint)}
+  .empty .ico{font-size:46px;opacity:.5;margin-bottom:12px}
+  .empty p{font-size:13px}
+  .empty small{font-size:11px;opacity:.7}
+
+  /* ---------- 底部播放器 ---------- */
+  .player{position:fixed;left:0;right:0;bottom:0;z-index:30;display:none;
+    background:rgba(22,22,31,.96);backdrop-filter:blur(16px);border-top:1px solid var(--line);
+    padding:11px 28px;align-items:center;gap:16px}
+  .player.show{display:flex}
+  .p-info{min-width:180px;max-width:260px}
+  .p-info .t{font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .p-info .s{font-size:11px;color:var(--faint)}
+  .player audio{flex:1}
+  .p-close{cursor:pointer;color:var(--muted);font-size:20px;background:none;border:0;padding:0 6px}
+  .p-close:hover{color:var(--txt)}
+
+  .toast{position:fixed;top:70px;left:50%;transform:translateX(-50%) translateY(-20px);z-index:50;
+    background:var(--panel2);border:1px solid var(--line);padding:11px 18px;border-radius:10px;
+    font-size:13px;opacity:0;transition:.3s;pointer-events:none;box-shadow:0 10px 30px rgba(0,0,0,.4)}
+  .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="logo">
+    <div class="mark">♪</div>
+    <div>ACE Music Studio<small>AI MUSIC CREATOR</small></div>
+  </div>
+  <div class="spacer"></div>
+  <div class="engine"><span class="dot" id="dot"></span><span id="engineText">检测引擎…</span></div>
+  <button class="btn-start" id="btnStart" style="display:none">启动引擎</button>
+</header>
+
+<div class="wrap">
+  <div class="grid">
+    <!-- 创作面板 -->
+    <section class="card">
+      <h2>🎵 创作音乐 <span class="sub">ACE Music Flash</span></h2>
+
+      <div class="tabs">
+        <button class="tab active" data-mode="custom">自定义歌词</button>
+        <button class="tab" data-mode="simple">一句话描述</button>
+      </div>
+
+      <div id="customPane">
+        <label class="field">歌曲标题</label>
+        <input class="txt" id="title" placeholder="留空自动取第一句歌词">
+
+        <div class="sec-title">曲风描述（Style）</div>
+        <div class="chips" id="styleChips"></div>
+        <textarea class="txt" id="style" style="min-height:74px;margin-top:9px"
+          placeholder="例：张靓颖式抒情情歌，钢琴+弦乐，情感充沛女声，72BPM"></textarea>
+
+        <div class="sec-title">歌词（Lyrics）</div>
+        <textarea class="txt" id="lyrics" placeholder="[Verse 1]&#10;写你的歌词…&#10;&#10;[Chorus]&#10;副歌…"></textarea>
+        <div class="hint">支持 [Verse] [Chorus] [Bridge] [Outro] 等段落标记；Outro 不写唱词可让结尾自然收束</div>
+      </div>
+
+      <div id="simplePane" style="display:none">
+        <label class="field">描述你想要的歌</label>
+        <textarea class="txt" id="description" placeholder="例：一首夏日清爽的女生流行歌，关于海边和青春，轻快治愈"></textarea>
+        <div class="hint">会自动生成歌词骨架与曲风，适合快速出歌</div>
+      </div>
+
+      <div class="sec-title">生成设置</div>
+      <div class="opts">
+        <div class="opt"><label>时长</label>
+          <select class="txt" id="duration">
+            <option value="90">90 秒</option>
+            <option value="180" selected>3 分钟</option>
+            <option value="240">4 分钟</option>
+          </select>
+        </div>
+        <div class="opt"><label>采样步数</label>
+          <select class="txt" id="steps">
+            <option value="15">15 · 快速</option>
+            <option value="30" selected>30 · 高质</option>
+          </select>
+        </div>
+        <div class="opt"><label>一次生成</label>
+          <select class="txt" id="count">
+            <option value="1" selected>1 首</option>
+            <option value="2">2 首</option>
+          </select>
+        </div>
+        <div class="opt"><label>随机种子</label>
+          <input class="txt" id="seed" placeholder="留空随机" type="number">
+        </div>
+      </div>
+
+      <button class="gen" id="btnGen">✨ 生成音乐</button>
+      <div class="queue" id="queue"></div>
+    </section>
+
+    <!-- 作品库 -->
+    <section>
+      <div class="lib-head">
+        <h2>我的音乐</h2>
+        <span class="count-badge" id="countBadge">0 首</span>
+      </div>
+      <div class="songs" id="songs"></div>
+      <div class="empty" id="empty">
+        <div class="ico">🎧</div>
+        <p>还没有作品</p>
+        <small>在左侧填写歌词或描述，点「生成音乐」开始创作</small>
+      </div>
+    </section>
+  </div>
+</div>
+
+<!-- 底部播放器 -->
+<div class="player" id="player">
+  <div class="p-info"><div class="t" id="pTitle">—</div><div class="s" id="pSub">正在播放</div></div>
+  <audio id="pAudio" controls></audio>
+  <button class="p-close" id="pClose">✕</button>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const STYLE_PRESETS = [
+  "张靓颖式抒情情歌，钢琴+弦乐，情感充沛女声，72BPM",
+  "抖音热门古风，戏腔，古筝琵琶，唯美悲伤，女声",
+  "国风武侠江湖，男声苍凉，战鼓二胡，快节奏",
+  "温暖治愈流行，clear female vocal，轻快明亮",
+  "东北诙谐神曲，唢呐锣鼓，搞笑说唱，洗脑副歌",
+  "德语反战抒情，男中音，钢琴大提琴，电影感",
+  "仙侠空灵，古筝泛音，飘逸女声，空灵和声",
+  "节奏感说唱，现代beat，潮流，年轻活力",
+];
+let mode = "custom";
+
+function toast(msg){
+  const t=$("#toast"); t.textContent=msg; t.classList.add("show");
+  clearTimeout(t._t); t._t=setTimeout(()=>t.classList.remove("show"),2600);
+}
+
+// 曲风预设 chips
+STYLE_PRESETS.forEach((s,i)=>{
+  const b=document.createElement("button");
+  b.className="chip"; b.textContent=s.length>16?s.slice(0,16)+"…":s; b.title=s;
+  b.onclick=()=>{ $("#style").value=s; document.querySelectorAll(".chip").forEach(c=>c.classList.remove("on")); b.classList.add("on"); };
+  $("#styleChips").appendChild(b);
+});
+
+// 模式切换
+document.querySelectorAll(".tab").forEach(tab=>{
+  tab.onclick=()=>{
+    document.querySelectorAll(".tab").forEach(t=>t.classList.remove("active"));
+    tab.classList.add("active");
+    mode=tab.dataset.mode;
+    $("#customPane").style.display = mode==="custom"?"block":"none";
+    $("#simplePane").style.display = mode==="simple"?"block":"none";
+  };
+});
+
+// 引擎状态
+async function checkEngine(){
+  try{
+    const r=await fetch("/api/engine"); const d=await r.json();
+    if(d.ready){
+      $("#dot").className="dot on"; $("#engineText").textContent="引擎就绪";
+      $("#btnStart").style.display="none";
+    }else{
+      $("#dot").className="dot off"; $("#engineText").textContent="引擎未启动";
+      $("#btnStart").style.display="inline-block";
+    }
+  }catch(e){ $("#dot").className="dot off"; $("#engineText").textContent="服务异常"; }
+}
+$("#btnStart").onclick=async()=>{
+  toast("正在启动 ComfyUI 引擎，约需 30-60 秒…");
+  $("#btnStart").disabled=true;
+  try{
+    const r=await fetch("/api/engine/start",{method:"POST"}); const d=await r.json();
+    toast(d.message); checkEngine();
+  }catch(e){ toast("启动失败: "+e); }
+  $("#btnStart").disabled=false;
+};
+checkEngine(); setInterval(checkEngine,15000);
+
+// 生成
+$("#btnGen").onclick=async()=>{
+  const payload={
+    mode,
+    title:$("#title").value.trim(),
+    style:$("#style").value.trim(),
+    lyrics:$("#lyrics").value.trim(),
+    description:$("#description").value.trim(),
+    duration:parseFloat($("#duration").value),
+    steps:parseInt($("#steps").value),
+    count:parseInt($("#count").value),
+    seed:parseInt($("#seed").value)||0,
+  };
+  if(mode==="custom" && !payload.lyrics){ toast("请填写歌词"); return; }
+  if(mode==="simple" && !payload.description){ toast("请填写歌曲描述"); return; }
+  $("#btnGen").disabled=true; $("#btnGen").textContent="提交中…";
+  try{
+    const r=await fetch("/api/generate",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
+    const d=await r.json();
+    if(d.error){ toast(d.error); }
+    else{ toast("已提交，开始生成 🎶"); loadJobs(); }
+  }catch(e){ toast("提交失败: "+e); }
+  $("#btnGen").disabled=false; $("#btnGen").textContent="✨ 生成音乐";
+};
+
+// 渲染歌曲卡片
+function songCard(s, job){
+  const grads=[
+    "linear-gradient(135deg,#6d28d9,#db2777)",
+    "linear-gradient(135deg,#0ea5e9,#6366f1)",
+    "linear-gradient(135deg,#f59e0b,#ef4444)",
+    "linear-gradient(135deg,#10b981,#0ea5e9)",
+    "linear-gradient(135deg,#ec4899,#8b5cf6)",
+    "linear-gradient(135deg,#14b8a6,#6366f1)",
+  ];
+  const g=grads[(s.seed||0)%grads.length];
+  const audioSrc="/audio/"+encodeURIComponent(s.mp3||s.flac);
+  const initial=(s.title||"♪").slice(0,1);
+  const dlFlac="/audio/"+encodeURIComponent(s.flac);
+  const dlMp3=s.mp3?"/audio/"+encodeURIComponent(s.mp3):null;
+  const el=document.createElement("div");
+  el.className="song";
+  el.innerHTML=`
+    <div class="cover" style="background:${g}">
+      <div class="wave"></div>
+      <div class="initial">${initial}</div>
+      <button class="play" title="播放">▶</button>
+    </div>
+    <div class="song-body">
+      <div class="song-title">${esc(s.title||"未命名")}</div>
+      <div class="song-meta">
+        <span class="tag">${s.duration?s.duration+"s":"—"}</span>
+        <span>seed ${s.seed||"—"}</span>
+        <span>${(s.size/1024/1024||0).toFixed(1)}MB</span>
+      </div>
+      <audio preload="none" src="${audioSrc}"></audio>
+      <div class="song-acts">
+        <a class="mini" href="${dlFlac}" download>FLAC</a>
+        ${dlMp3?`<a class="mini" href="${dlMp3}" download>MP3</a>`:""}
+        <button class="mini act-regen">再来一版</button>
+        <button class="mini del act-del">删除</button>
+      </div>
+    </div>`;
+  el.querySelector(".play").onclick=()=>play(s.title,audioSrc);
+  el.querySelector(".act-del").onclick=()=>delJob(job.id);
+  el.querySelector(".act-regen").onclick=()=>regen(job.id);
+  return el;
+}
+function esc(s){return String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));}
+
+function play(title,src){
+  $("#pTitle").textContent=title; $("#pSub").textContent="正在播放";
+  const a=$("#pAudio"); a.src=src; $("#player").classList.add("show"); a.play().catch(()=>{});
+}
+$("#pClose").onclick=()=>{ $("#pAudio").pause(); $("#player").classList.remove("show"); };
+
+async function delJob(id){
+  if(!confirm("删除这个作品？文件会一并移除。")) return;
+  await fetch("/api/jobs/"+id,{method:"DELETE"}); toast("已删除"); loadJobs();
+}
+async function regen(id){
+  await fetch("/api/regenerate/"+id,{method:"POST"}); toast("已加入生成队列"); loadJobs();
+}
+
+// 载入任务
+async function loadJobs(){
+  let jobs=[];
+  try{ const r=await fetch("/api/jobs"); jobs=await r.json(); }catch(e){}
+  const container=$("#songs"); container.innerHTML="";
+  let total=0, active=0;
+
+  // 队列状态
+  const running=jobs.filter(j=>j.status==="queued"||j.status==="generating");
+  const q=$("#queue");
+  if(running.length){
+    q.classList.add("show");
+    q.innerHTML=running.map(j=>`
+      <div class="qrow"><span class="qspin"></span>
+        <span>${esc(j.title)} · ${esc(j.progress||j.status)}</span></div>
+      <div class="bar"><i></i></div>`).join("");
+    active=running.length;
+  }else q.classList.remove("show");
+
+  jobs.forEach(j=>{
+    (j.songs||[]).forEach(s=>{ container.appendChild(songCard(s,j)); total++; });
+    if(j.status==="error"){
+      const e=document.createElement("div");
+      e.className="song"; e.style.padding="14px"; e.style.borderColor="rgba(248,113,113,.4)";
+      e.innerHTML=`<div style="font-size:12px;color:var(--err);font-weight:600">⚠ 生成失败：${esc(j.title)}</div>
+        <div style="font-size:11px;color:var(--muted);margin:6px 0">${esc(j.error||"")}</div>
+        <button class="mini act-regen">重试</button>`;
+      e.querySelector(".act-regen").onclick=()=>regen(j.id);
+      container.appendChild(e);
+    }
+  });
+
+  $("#countBadge").textContent=total+" 首";
+  $("#empty").style.display=total?"none":"block";
+  if(active>0) setTimeout(loadJobs,3000);
+}
+loadJobs();
+</script>
+</body>
+</html>
