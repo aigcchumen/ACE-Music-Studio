@@ -43,7 +43,6 @@ os.makedirs(SONGS_DIR, exist_ok=True)
 
 _jobs_lock = threading.Lock()
 jobs = []
-_object_info_cache = None
 _engine_proc = None
 
 
@@ -72,7 +71,10 @@ def save_jobs():
 # ---------------------------------------------------------------- 引擎
 def engine_ready():
     try:
-        with urllib.request.urlopen(HOST_COMFY + "/object_info", timeout=3) as r:
+        # 用轻量的 /queue 做健康检查。不要用 /object_info：它会遍历全部节点
+        # schema（dataclasses.asdict），在 ACE Music Flash 节点上反复请求会
+        # 触发 ComfyUI 的访问违规崩溃（Windows fatal exception 139）。
+        with urllib.request.urlopen(HOST_COMFY + "/queue", timeout=3) as r:
             return r.status == 200
     except Exception:
         return False
@@ -101,14 +103,6 @@ def start_engine():
             return True, "已启动"
         time.sleep(2)
     return False, "启动中，请稍候并刷新（日志见 engine.log）"
-
-
-def get_object_info():
-    global _object_info_cache
-    if _object_info_cache is None:
-        with urllib.request.urlopen(HOST_COMFY + "/object_info", timeout=30) as r:
-            _object_info_cache = json.load(r)
-    return _object_info_cache
 
 
 # ---------------------------------------------------------------- 歌词辅助
@@ -143,33 +137,25 @@ def describe_to_lyrics(desc):
 
 
 # ---------------------------------------------------------------- 生成核心
-def opts(info, t):
-    d = info[t]["input"]
-    out = {}
-    for cat in ("required", "optional"):
-        for k, v in d.get(cat, {}).items():
-            if isinstance(v, list) and len(v) > 1 and isinstance(v[1], dict) and "default" in v[1]:
-                out[k] = v[1]["default"]
-    return out
-
-
-def build_prompt(info, caption, lyrics, duration, steps, seed):
-    abc = opts(info, "AceMusicFlashGenerateABC")
-    enc = opts(info, "TextEncodeAceMusicFlash")
+def build_prompt(caption, lyrics, duration, steps, seed):
+    # 采样类可选参数（temperature/top_k/top_p/...、loop_depth）不显式传入，
+    # 节点会用源码里的 SAMPLING_DEFAULTS 内置默认值——与从 /object_info 取
+    # schema default 再传进去完全等价，但不再需要请求这个危险的端点。
     return {
         "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": CKPT}},
         "2": {"class_type": "PrimitiveStringMultiline", "inputs": {"value": caption}},
         "3": {"class_type": "PrimitiveStringMultiline", "inputs": {"value": lyrics}},
         "5": {"class_type": "SeedNode", "inputs": {"seed": seed}},
-        "6": {"class_type": "AceMusicFlashGenerateABC", "inputs": dict(
-            abc, clip=["1", 1], caption=["2", 0], lyrics=["3", 0],
-            duration=duration, seed=seed, max_abc_tokens=8192,
-            plan_mode={"plan_mode": "generate"})},
-        "7": {"class_type": "TextEncodeAceMusicFlash", "inputs": dict(
-            enc, clip=["1", 1], caption=["2", 0], lyrics=["3", 0],
-            duration=duration, seed=seed, abc=["6", 0],
-            plan_mode={"plan_mode": "use supplied plan", "plan": ""},
-            **{"plan_mode.plan": ["6", 1]})},
+        "6": {"class_type": "AceMusicFlashGenerateABC", "inputs": {
+            "clip": ["1", 1], "caption": ["2", 0], "lyrics": ["3", 0],
+            "duration": duration, "seed": seed, "max_abc_tokens": 8192,
+            "plan_mode": {"plan_mode": "generate"}}},
+        "7": {"class_type": "TextEncodeAceMusicFlash", "inputs": {
+            "clip": ["1", 1], "caption": ["2", 0], "lyrics": ["3", 0],
+            "duration": duration, "seed": seed, "abc": ["6", 0],
+            "use_abc": False,
+            "plan_mode": {"plan_mode": "use supplied plan", "plan": ""},
+            "plan_mode.plan": ["6", 1]}},
         "8": {"class_type": "EmptyAceMusicFlashLatentAudio", "inputs": {"seconds": ["7", 1], "batch_size": 1}},
         "9": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["7", 0]}},
         "10": {"class_type": "KSampler", "inputs": {
@@ -183,7 +169,7 @@ def build_prompt(info, caption, lyrics, duration, steps, seed):
     }
 
 
-def submit_and_wait(info, prompt, job, idx, total):
+def submit_and_wait(prompt, job, idx, total):
     req = urllib.request.Request(
         HOST_COMFY + "/prompt",
         data=json.dumps({"prompt": prompt, "client_id": str(uuid.uuid4())}).encode("utf-8"),
@@ -286,12 +272,11 @@ def process_job(job):
     if not base_seed:
         base_seed = int(time.time()) % 2_000_000_000
 
-    info = get_object_info()
     job["songs"] = []
     for i in range(count):
         seed = base_seed + i
-        prompt = build_prompt(info, caption, lyrics, duration, steps, seed)
-        outputs = submit_and_wait(info, prompt, job, i, count)
+        prompt = build_prompt(caption, lyrics, duration, steps, seed)
+        outputs = submit_and_wait(prompt, job, i, count)
         song = copy_and_transcode(outputs, job, i, seed)
         job["songs"].append(song)
         save_jobs()
